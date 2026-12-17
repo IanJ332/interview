@@ -6,6 +6,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { Worker } = require('node:worker_threads');
+const { DatabaseSync } = require('node:sqlite');
 
 function testApp(t, generator) {
   const directory = mkdtempSync(join(tmpdir(), 'shortener-'));
@@ -129,4 +130,30 @@ test('concurrent connections reuse a single mapping', async (t) => {
   const responses = await Promise.all(results);
   assert.deepEqual(responses.map(r => r.status).sort(), [200, 201]);
   assert.equal(responses[0].code, responses[1].code);
+});
+
+
+test('lock contention returns JSON for both endpoints and preserves data', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'shortener-lock-'));
+  const path = join(directory, 'test.sqlite');
+  const app = createApp(undefined, path);
+  const blocker = new DatabaseSync(path);
+  t.after(() => {
+    blocker.close();
+    app.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const created = await request(app).post('/shorten').send({ url: 'https://example.com' }).expect(201);
+  blocker.exec('BEGIN EXCLUSIVE');
+  try {
+    await request(app).post('/shorten').send({ url: 'https://new.example' })
+      .expect('Content-Type', /json/).expect(503, { error: 'Database busy' });
+    await request(app).get(`/${created.body.code}`)
+      .expect('Content-Type', /json/).expect(503, { error: 'Database busy' });
+  } finally {
+    blocker.exec('ROLLBACK');
+  }
+  await request(app).get(`/${created.body.code}`).expect(302).expect('Location', 'https://example.com/');
+  await request(app).post('/shorten').send({ url: 'https://example.com/' }).expect(200, { code: created.body.code });
+  await request(app).post('/shorten').send({ url: 'https://new.example' }).expect(201);
 });

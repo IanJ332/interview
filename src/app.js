@@ -31,23 +31,16 @@ function createApp(generateCode = randomCode, databasePath = ':memory:') {
       return res.status(400).json({ error: 'A valid HTTP or HTTPS URL is required' });
     }
     const normalized = url.href;
-    try {
-      const existing = findUrl.get(normalized);
-      if (existing) return res.status(200).json({ code: existing.code });
+    const existing = findUrl.get(normalized);
+    if (existing) return res.status(200).json({ code: existing.code });
 
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const code = generateCode();
-        if (typeof code !== 'string' || !/^[A-Za-z0-9]{8}$/.test(code)) continue;
-        const result = insert.run(normalized, code);
-        if (result.changes === 1) return res.status(201).json({ code });
-        const winner = findUrl.get(normalized);
-        if (winner) return res.status(200).json({ code: winner.code });
-      }
-    } catch (error) {
-      if ((error.errcode & 0xff) === 5 || (error.errcode & 0xff) === 6) {
-        return res.status(503).json({ error: 'Database busy' });
-      }
-      throw error;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const code = generateCode();
+      if (typeof code !== 'string' || !/^[A-Za-z0-9]{8}$/.test(code)) continue;
+      const result = insert.run(normalized, code);
+      if (result.changes === 1) return res.status(201).json({ code });
+      const winner = findUrl.get(normalized);
+      if (winner) return res.status(200).json({ code: winner.code });
     }
     return res.status(503).json({ error: 'Could not generate a unique code' });
   });
@@ -59,6 +52,9 @@ function createApp(generateCode = randomCode, databasePath = ':memory:') {
   });
 
   app.use((err, req, res, next) => {
+    if ((err.errcode & 0xff) === 5 || (err.errcode & 0xff) === 6) {
+      return res.status(503).json({ error: 'Database busy' });
+    }
     const parserErrors = {
       'entity.parse.failed': [400, 'Invalid JSON'],
       'entity.too.large': [413, 'Request body too large'],
