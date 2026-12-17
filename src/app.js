@@ -26,12 +26,13 @@ function createApp(generateCode = randomCode) {
       return res.status(400).json({ error: 'A valid HTTP or HTTPS URL is required' });
     }
     const normalized = url.href;
-    const existing = urlToCode.get(normalized);
-    if (existing) return res.status(200).json({ code: existing });
+    if (urlToCode.has(normalized)) {
+      return res.status(200).json({ code: urlToCode.get(normalized) });
+    }
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const code = generateCode();
-      if (!codeToUrl.has(code)) {
+      if (typeof code === 'string' && /^[A-Za-z0-9]{8}$/.test(code) && !codeToUrl.has(code)) {
         urlToCode.set(normalized, code);
         codeToUrl.set(code, normalized);
         return res.status(201).json({ code });
@@ -47,7 +48,21 @@ function createApp(generateCode = randomCode) {
   });
 
   app.use((err, req, res, next) => {
-    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
+    const parserErrors = {
+      'entity.parse.failed': [400, 'Invalid JSON'],
+      'entity.too.large': [413, 'Request body too large'],
+      'encoding.unsupported': [415, 'Unsupported content encoding'],
+      'charset.unsupported': [415, 'Unsupported charset'],
+      'request.aborted': [400, 'Request aborted'],
+      'request.size.invalid': [400, 'Invalid request size'],
+      'entity.verify.failed': [403, 'Request body verification failed'],
+      'stream.encoding.set': [500, 'Request body could not be read'],
+      'stream.not.readable': [500, 'Request body could not be read'],
+    };
+    if (Object.hasOwn(parserErrors, err.type)) {
+      const [status, message] = parserErrors[err.type];
+      return res.status(status).json({ error: message });
+    }
     return next(err);
   });
   return app;
